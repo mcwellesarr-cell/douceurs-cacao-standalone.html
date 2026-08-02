@@ -1,0 +1,889 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover" />
+<meta name="apple-mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+<meta name="mobile-web-app-capable" content="yes" />
+<meta name="theme-color" content="#150E0A" />
+<title>Douceurs Cacao</title>
+<style>
+  html, body { margin: 0; padding: 0; background: #150E0A; }
+  * { -webkit-tap-highlight-color: transparent; }
+</style>
+<script src="https://unpkg.com/react@18/umd/react.production.min.js" crossorigin></script>
+<script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js" crossorigin></script>
+<script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel" data-presets="react">
+const { useState, useEffect, useMemo, useCallback } = React;
+
+/* Petite icône générique basée sur emoji, sans dépendance externe */
+function Ico({ children, size = 16 }) {
+  return <span style={{ fontSize: size, display: "inline-flex", lineHeight: 1 }}>{children}</span>;
+}
+const IconDashboard = (p) => <Ico {...p}>🏠</Ico>;
+const IconVentes = (p) => <Ico {...p}>📈</Ico>;
+const IconAchats = (p) => <Ico {...p}>🛒</Ico>;
+const IconStock = (p) => <Ico {...p}>📦</Ico>;
+const IconRapports = (p) => <Ico {...p}>📄</Ico>;
+
+/* Logo maison : une crêpe pliée, dans l'esprit du visuel de la marque */
+function CrepeLogo({ size = 18, color = "#E4C878" }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+      <path d="M12 3.2 L20.2 18.8 Q12 21.6 3.8 18.8 Z" stroke={color} strokeWidth="1.4" strokeLinejoin="round" />
+      <path d="M12 3.2 L12 18.6" stroke={color} strokeWidth="1" opacity="0.5" />
+      <path d="M7.4 10.8 Q12 13 16.6 10.8" stroke={color} strokeWidth="1" opacity="0.55" fill="none" />
+      <path d="M9 15.4 Q12 17 15 15.4" stroke={color} strokeWidth="1" opacity="0.4" fill="none" />
+      <circle cx="9.2" cy="7.2" r="0.65" fill={color} />
+      <circle cx="14.4" cy="6.5" r="0.65" fill={color} />
+      <circle cx="12" cy="9.6" r="0.55" fill={color} />
+    </svg>
+  );
+}
+
+/* ----------------------------------------------------------------
+   Douceurs Cacao — outil de gestion (version autonome, hors Claude)
+   Palette: Noir cacao / Or / Blanc crème
+   Police: Playfair Display (titres) + Manrope (corps)
+-------------------------------------------------------------------*/
+
+const FONT_IMPORT = `@import url('https://fonts.googleapis.com/css2?family=Playfair+Display:ital,wght@0,600;0,700;1,600&family=Manrope:wght@400;500;600;700;800&display=swap');`;
+
+const COLORS = {
+  cream: "#FAF6EC",
+  creamDeep: "#F1E9D8",
+  ink: "#1B140F",
+  cacao: "#241712",
+  cacaoDeep: "#150E0A",
+  gold: "#B8933F",
+  goldLight: "#E4C878",
+  goldDim: "#8C6E33",
+  white: "#FFFFFF",
+  green: "#4F7A5B",
+  red: "#B5453A",
+  line: "#E6DCC4",
+};
+
+const PAYMENTS = ["Espèces", "Wave", "Orange Money", "Autre"];
+const UNITS = ["kg", "g", "L", "mL", "unité", "sachet", "carton", "pièce"];
+const CATEGORIES_ACHAT = [
+  "Farine", "Lait", "Œufs", "Nutella", "Chocolat", "Fromage", "Jambon",
+  "Sucre", "Beurre", "Huile", "Gaz", "Emballages", "Boissons", "Autre",
+];
+
+const uid = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
+const todayISO = () => new Date().toISOString().slice(0, 10);
+const fmt = (n) =>
+  (Math.round((n || 0) * 100) / 100).toLocaleString("fr-FR", { maximumFractionDigits: 2 }) + " FCFA";
+const fmtDate = (d) => {
+  try {
+    return new Date(d).toLocaleDateString("fr-FR", { day: "2-digit", month: "short", year: "numeric" });
+  } catch {
+    return d;
+  }
+};
+
+function startOfWeek(d) {
+  const dt = new Date(d);
+  const day = (dt.getDay() + 6) % 7; // Monday = 0
+  dt.setDate(dt.getDate() - day);
+  dt.setHours(0, 0, 0, 0);
+  return dt;
+}
+
+/* ----------------------------- Stockage local (téléphone) ----------------------------- */
+/* Contrairement à la version Claude, ici les données sont sauvegardées directement
+   dans le navigateur de l'appareil (localStorage) — donc pas besoin d'internet
+   après le premier chargement, et rien ne transite par un serveur externe. */
+function usePersistedList(key, seed) {
+  const [items, setItems] = useState(() => {
+    try {
+      const raw = window.localStorage.getItem(key);
+      return raw ? JSON.parse(raw) : seed;
+    } catch {
+      return seed;
+    }
+  });
+
+  const persist = useCallback(
+    (next) => {
+      setItems(next);
+      try {
+        window.localStorage.setItem(key, JSON.stringify(next));
+      } catch {
+        /* stockage plein ou indisponible : on continue en mémoire */
+      }
+    },
+    [key]
+  );
+
+  return [items, persist, true, false];
+}
+
+/* ----------------------------------- App ----------------------------------- */
+function DouceursCacaoApp() {
+  const seedProducts = [
+    ...CATEGORIES_ACHAT.filter((c) => c !== "Autre").map((name) => ({
+      id: uid(),
+      name,
+      type: "Ingrédient",
+      unit: "kg",
+      stock: 0,
+      alertThreshold: 2,
+      unitCost: 0,
+      sellPrice: 0,
+    })),
+    { id: uid(), name: "Pancakes", type: "Produit fini", unit: "unité", stock: 0, alertThreshold: 3, unitCost: 0, sellPrice: 500 },
+    { id: uid(), name: "Crêpes Nutella", type: "Produit fini", unit: "unité", stock: 0, alertThreshold: 3, unitCost: 0, sellPrice: 500 },
+    { id: uid(), name: "Crêpes Jambon, Fromage", type: "Produit fini", unit: "unité", stock: 0, alertThreshold: 3, unitCost: 0, sellPrice: 1000 },
+    { id: uid(), name: "Box de 10 Mini-crêpes pizza", type: "Produit fini", unit: "unité", stock: 0, alertThreshold: 2, unitCost: 0, sellPrice: 2500 },
+  ];
+
+  const [tab, setTab] = useState("dashboard");
+  const [products, setProducts] = usePersistedList("dc:produits", seedProducts);
+  const [purchases, setPurchases] = usePersistedList("dc:achats", []);
+  const [sales, setSales] = usePersistedList("dc:ventes", []);
+  const [toast, setToast] = useState(null);
+
+  const notify = (msg) => {
+    setToast(msg);
+    setTimeout(() => setToast(null), 2200);
+  };
+
+  const addPurchase = (p) => {
+    const purchase = { id: uid(), ...p };
+    const next = [purchase, ...purchases];
+    setPurchases(next);
+
+    const idx = products.findIndex((x) => x.id === p.productId);
+    if (idx > -1) {
+      const prod = products[idx];
+      const prevQty = prod.stock;
+      const prevCost = prod.unitCost;
+      const newQty = prevQty + Number(p.quantity);
+      const newCost =
+        newQty > 0
+          ? (prevQty * prevCost + Number(p.quantity) * Number(p.unitPrice)) / newQty
+          : Number(p.unitPrice);
+      const updated = [...products];
+      updated[idx] = { ...prod, stock: newQty, unitCost: newCost };
+      setProducts(updated);
+    }
+    notify("Achat enregistré");
+  };
+
+  const addSale = (s) => {
+    const sale = { id: uid(), ...s };
+    const next = [sale, ...sales];
+    setSales(next);
+    const idx = products.findIndex((x) => x.id === s.productId);
+    if (idx > -1) {
+      const prod = products[idx];
+      const updated = [...products];
+      updated[idx] = { ...prod, stock: Math.max(0, prod.stock - Number(s.quantity)) };
+      setProducts(updated);
+    }
+    notify("Vente enregistrée");
+  };
+
+  const removePurchase = (id) => setPurchases(purchases.filter((p) => p.id !== id));
+  const removeSale = (id) => setSales(sales.filter((s) => s.id !== id));
+  const upsertProduct = (prod) => {
+    const exists = products.some((p) => p.id === prod.id);
+    const next = exists ? products.map((p) => (p.id === prod.id ? prod : p)) : [...products, prod];
+    setProducts(next);
+  };
+  const removeProduct = (id) => setProducts(products.filter((p) => p.id !== id));
+
+  const saleProfit = useCallback(
+    (s) => {
+      const prod = products.find((p) => p.id === s.productId);
+      const cost = prod ? prod.unitCost : 0;
+      return (Number(s.unitPrice) - cost) * Number(s.quantity);
+    },
+    [products]
+  );
+
+  const stats = useMemo(() => {
+    const now = new Date();
+    const dayKey = todayISO();
+    const weekStart = startOfWeek(now);
+    const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
+    const yearStart = new Date(now.getFullYear(), 0, 1);
+    const inRange = (d, from) => new Date(d) >= from;
+
+    const caDay = sales.filter((s) => s.date === dayKey).reduce((a, s) => a + s.unitPrice * s.quantity, 0);
+    const caWeek = sales.filter((s) => inRange(s.date, weekStart)).reduce((a, s) => a + s.unitPrice * s.quantity, 0);
+    const caMonth = sales.filter((s) => inRange(s.date, monthStart)).reduce((a, s) => a + s.unitPrice * s.quantity, 0);
+    const caYear = sales.filter((s) => inRange(s.date, yearStart)).reduce((a, s) => a + s.unitPrice * s.quantity, 0);
+
+    const totalAchats = purchases.reduce((a, p) => a + p.unitPrice * p.quantity, 0);
+    const totalDepenses = totalAchats;
+    const profitMonth = sales.filter((s) => inRange(s.date, monthStart)).reduce((a, s) => a + saleProfit(s), 0);
+    const profitYear = sales.filter((s) => inRange(s.date, yearStart)).reduce((a, s) => a + saleProfit(s), 0);
+    const profitAll = sales.reduce((a, s) => a + saleProfit(s), 0);
+
+    const byProduct = {};
+    sales.forEach((s) => {
+      byProduct[s.productName] = (byProduct[s.productName] || 0) + Number(s.quantity);
+    });
+    const topProducts = Object.entries(byProduct).sort((a, b) => b[1] - a[1]).slice(0, 5);
+
+    const byCat = {};
+    purchases.forEach((p) => {
+      byCat[p.category] = (byCat[p.category] || 0) + p.unitPrice * p.quantity;
+    });
+    const catBreakdown = Object.entries(byCat).sort((a, b) => b[1] - a[1]);
+
+    const last7 = Array.from({ length: 7 }, (_, i) => {
+      const d = new Date();
+      d.setDate(d.getDate() - (6 - i));
+      const key = d.toISOString().slice(0, 10);
+      const total = sales.filter((s) => s.date === key).reduce((a, s) => a + s.unitPrice * s.quantity, 0);
+      return { label: d.toLocaleDateString("fr-FR", { weekday: "short" }), total };
+    });
+
+    const lowStock = products.filter((p) => p.stock <= p.alertThreshold);
+
+    return { caDay, caWeek, caMonth, caYear, totalAchats, totalDepenses, profitMonth, profitYear, profitAll, topProducts, catBreakdown, last7, lowStock };
+  }, [sales, purchases, products, saleProfit]);
+
+  return (
+    <div style={S.app}>
+      <style>{FONT_IMPORT}</style>
+      <Header />
+      <main style={S.main}>
+        {tab === "dashboard" && <Dashboard stats={stats} products={products} />}
+        {tab === "ventes" && (
+          <SalesTab products={products} sales={sales} addSale={addSale} removeSale={removeSale} saleProfit={saleProfit} />
+        )}
+        {tab === "achats" && (
+          <PurchasesTab products={products} purchases={purchases} addPurchase={addPurchase} removePurchase={removePurchase} />
+        )}
+        {tab === "stock" && <StockTab products={products} upsertProduct={upsertProduct} removeProduct={removeProduct} />}
+        {tab === "rapports" && <ReportsTab sales={sales} purchases={purchases} products={products} saleProfit={saleProfit} />}
+      </main>
+      {toast && <div style={S.toast}>{toast}</div>}
+      <NavBar tab={tab} setTab={setTab} lowStockCount={stats.lowStock.length} />
+    </div>
+  );
+}
+
+function Header() {
+  return (
+    <header style={S.header}>
+      <div style={S.headerBadge}>
+        <CrepeLogo size={17} color={COLORS.goldLight} />
+      </div>
+      <div>
+        <div style={S.headerTitle}>Douceurs Cacao</div>
+        <div style={S.headerSub}>Gestion de l'activité</div>
+      </div>
+    </header>
+  );
+}
+
+function Dashboard({ stats, products }) {
+  const maxDay = Math.max(1, ...stats.last7.map((d) => d.total));
+  return (
+    <div style={S.section}>
+      <div style={S.kpiGrid}>
+        <KpiCard label="Aujourd'hui" value={stats.caDay} icon={<Ico size={16}>🪙</Ico>} />
+        <KpiCard label="Cette semaine" value={stats.caWeek} icon={<Ico size={16}>🪙</Ico>} />
+        <KpiCard label="Ce mois" value={stats.caMonth} icon={<Ico size={16}>🪙</Ico>} />
+        <KpiCard label="Cette année" value={stats.caYear} icon={<Ico size={16}>🪙</Ico>} />
+      </div>
+
+      <div style={S.bigCard}>
+        <div style={S.bigCardRow}>
+          <div>
+            <div style={S.bigCardLabel}>Bénéfice net (total)</div>
+            <div style={{ ...S.bigCardValue, color: stats.profitAll >= 0 ? COLORS.goldLight : "#E28C82" }}>
+              {fmt(stats.profitAll)}
+            </div>
+          </div>
+          <Ico size={28}>🐷</Ico>
+        </div>
+        <div style={S.dividerGold} />
+        <div style={S.rowBetween}>
+          <MiniStat label="Bénéfice du mois" value={fmt(stats.profitMonth)} />
+          <MiniStat label="Bénéfice de l'année" value={fmt(stats.profitYear)} />
+        </div>
+      </div>
+
+      <div style={S.card}>
+        <div style={S.cardTitle}>Ventes des 7 derniers jours</div>
+        <div style={S.barChart}>
+          {stats.last7.map((d, i) => (
+            <div key={i} style={S.barCol}>
+              <div style={{ ...S.bar, height: `${8 + (d.total / maxDay) * 74}px` }} title={fmt(d.total)} />
+              <div style={S.barLabel}>{d.label}</div>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      <div style={S.card}>
+        <div style={S.cardTitle}>Achats &amp; dépenses</div>
+        <div style={S.rowBetween}>
+          <MiniStat label="Total achats" value={fmt(stats.totalAchats)} />
+          <MiniStat label="Total dépenses" value={fmt(stats.totalDepenses)} />
+        </div>
+      </div>
+
+      {stats.lowStock.length > 0 && (
+        <div style={S.alertCard}>
+          <div style={S.rowStart}>
+            <Ico size={18}>⚠️</Ico>
+            <div style={S.cardTitle}>Stock presque épuisé</div>
+          </div>
+          {stats.lowStock.map((p) => (
+            <div key={p.id} style={S.alertLine}>
+              <span>{p.name}</span>
+              <span style={{ color: COLORS.red, fontWeight: 700 }}>{p.stock} {p.unit}</span>
+            </div>
+          ))}
+        </div>
+      )}
+
+      <div style={S.card}>
+        <div style={S.cardTitle}>Produits les plus vendus</div>
+        {stats.topProducts.length === 0 && <Empty text="Aucune vente enregistrée pour le moment." />}
+        {stats.topProducts.map(([name, qty], i) => (
+          <div key={name} style={S.rankLine}>
+            <span style={S.rankNum}>{i + 1}</span>
+            <span style={{ flex: 1 }}>{name}</span>
+            <span style={{ color: COLORS.gold, fontWeight: 700 }}>{qty}</span>
+          </div>
+        ))}
+      </div>
+
+      <div style={S.card}>
+        <div style={S.cardTitle}>Dépenses par catégorie</div>
+        {stats.catBreakdown.length === 0 && <Empty text="Aucun achat enregistré pour le moment." />}
+        {stats.catBreakdown.map(([cat, total]) => {
+          const max = stats.catBreakdown[0][1] || 1;
+          return (
+            <div key={cat} style={{ marginBottom: 10 }}>
+              <div style={S.rowBetween}>
+                <span style={S.catLabel}>{cat}</span>
+                <span style={S.catValue}>{fmt(total)}</span>
+              </div>
+              <div style={S.progressTrack}>
+                <div style={{ ...S.progressFill, width: `${(total / max) * 100}%` }} />
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+function KpiCard({ label, value, icon }) {
+  return (
+    <div style={S.kpiCard}>
+      <div style={S.kpiIcon}>{icon}</div>
+      <div style={S.kpiLabel}>{label}</div>
+      <div style={S.kpiValue}>{fmt(value)}</div>
+    </div>
+  );
+}
+function MiniStat({ label, value }) {
+  return (
+    <div>
+      <div style={S.miniLabel}>{label}</div>
+      <div style={S.miniValue}>{value}</div>
+    </div>
+  );
+}
+function Empty({ text }) {
+  return <div style={S.empty}>{text}</div>;
+}
+
+function SalesTab({ products, sales, addSale, removeSale, saleProfit }) {
+  const [open, setOpen] = useState(false);
+  const [q, setQ] = useState("");
+  const filtered = sales.filter((s) =>
+    `${s.productName} ${s.client || ""} ${s.paymentMethod}`.toLowerCase().includes(q.toLowerCase())
+  );
+
+  return (
+    <div style={S.section}>
+      <SearchBar value={q} onChange={setQ} placeholder="Rechercher une vente, un client…" />
+      <button style={S.addBtn} onClick={() => setOpen(true)}>
+        <Ico size={16}>＋</Ico> Nouvelle vente
+      </button>
+
+      {filtered.length === 0 && <Empty text="Aucune vente pour l'instant." />}
+      {filtered.map((s) => (
+        <div key={s.id} style={S.listItem}>
+          <div style={S.listItemTop}>
+            <span style={S.listItemTitle}>{s.productName}</span>
+            <span style={S.listItemAmount}>{fmt(s.unitPrice * s.quantity)}</span>
+          </div>
+          <div style={S.listItemMeta}>
+            {fmtDate(s.date)} · Qté {s.quantity} · {s.paymentMethod}
+            {s.client ? ` · ${s.client}` : ""}
+          </div>
+          <div style={S.listItemMeta}>
+            Bénéfice :{" "}
+            <span style={{ color: saleProfit(s) >= 0 ? COLORS.green : COLORS.red, fontWeight: 700 }}>
+              {fmt(saleProfit(s))}
+            </span>
+          </div>
+          <button style={S.deleteBtn} onClick={() => removeSale(s.id)}>
+            <Ico size={14}>🗑️</Ico>
+          </button>
+        </div>
+      ))}
+
+      {open && <SaleForm products={products} onClose={() => setOpen(false)} onSave={addSale} />}
+    </div>
+  );
+}
+
+function SaleForm({ products, onClose, onSave }) {
+  const [productId, setProductId] = useState(products[0]?.id || "");
+  const [quantity, setQuantity] = useState(1);
+  const [unitPrice, setUnitPrice] = useState(products[0]?.sellPrice || 0);
+  const [date, setDate] = useState(todayISO());
+  const [paymentMethod, setPaymentMethod] = useState(PAYMENTS[0]);
+  const [client, setClient] = useState("");
+  const prod = products.find((p) => p.id === productId);
+
+  return (
+    <Modal title="Nouvelle vente" onClose={onClose}>
+      <Field label="Produit vendu">
+        <select
+          style={S.input}
+          value={productId}
+          onChange={(e) => {
+            setProductId(e.target.value);
+            const p = products.find((x) => x.id === e.target.value);
+            if (p) setUnitPrice(p.sellPrice || 0);
+          }}
+        >
+          {products.map((p) => (
+            <option key={p.id} value={p.id}>{p.name}</option>
+          ))}
+        </select>
+      </Field>
+      <Field label="Date">
+        <input style={S.input} type="date" value={date} onChange={(e) => setDate(e.target.value)} />
+      </Field>
+      <Field label={`Quantité${prod ? ` (${prod.unit})` : ""}`}>
+        <input style={S.input} type="number" min="0" step="any" value={quantity} onChange={(e) => setQuantity(e.target.value)} />
+      </Field>
+      <Field label="Prix de vente unitaire (FCFA)">
+        <input style={S.input} type="number" min="0" step="any" value={unitPrice} onChange={(e) => setUnitPrice(e.target.value)} />
+      </Field>
+      <Field label="Mode de paiement">
+        <select style={S.input} value={paymentMethod} onChange={(e) => setPaymentMethod(e.target.value)}>
+          {PAYMENTS.map((p) => <option key={p}>{p}</option>)}
+        </select>
+      </Field>
+      <Field label="Client (facultatif)">
+        <input style={S.input} value={client} onChange={(e) => setClient(e.target.value)} placeholder="Nom du client" />
+      </Field>
+      <button
+        style={S.saveBtn}
+        onClick={() => {
+          if (!productId || !quantity || !unitPrice) return;
+          onSave({ productId, productName: prod?.name || "", quantity: Number(quantity), unitPrice: Number(unitPrice), date, paymentMethod, client });
+          onClose();
+        }}
+      >
+        Enregistrer la vente
+      </button>
+    </Modal>
+  );
+}
+
+function PurchasesTab({ products, purchases, addPurchase, removePurchase }) {
+  const [open, setOpen] = useState(false);
+  const [q, setQ] = useState("");
+  const filtered = purchases.filter((p) =>
+    `${p.productName} ${p.supplier || ""} ${p.category}`.toLowerCase().includes(q.toLowerCase())
+  );
+
+  return (
+    <div style={S.section}>
+      <SearchBar value={q} onChange={setQ} placeholder="Rechercher un achat, un fournisseur…" />
+      <button style={S.addBtn} onClick={() => setOpen(true)}>
+        <Ico size={16}>＋</Ico> Nouvel achat
+      </button>
+
+      {filtered.length === 0 && <Empty text="Aucun achat pour l'instant." />}
+      {filtered.map((p) => (
+        <div key={p.id} style={S.listItem}>
+          <div style={S.listItemTop}>
+            <span style={S.listItemTitle}>{p.productName}</span>
+            <span style={S.listItemAmount}>{fmt(p.unitPrice * p.quantity)}</span>
+          </div>
+          <div style={S.listItemMeta}>
+            {fmtDate(p.date)} · Qté {p.quantity} · {p.category}
+            {p.supplier ? ` · ${p.supplier}` : ""}
+          </div>
+          {p.note && <div style={S.listItemMeta}>Remarque : {p.note}</div>}
+          <button style={S.deleteBtn} onClick={() => removePurchase(p.id)}>
+            <Ico size={14}>🗑️</Ico>
+          </button>
+        </div>
+      ))}
+
+      {open && <PurchaseForm products={products} onClose={() => setOpen(false)} onSave={addPurchase} />}
+    </div>
+  );
+}
+
+function PurchaseForm({ products, onClose, onSave }) {
+  const [productId, setProductId] = useState(products[0]?.id || "");
+  const [quantity, setQuantity] = useState(1);
+  const [unitPrice, setUnitPrice] = useState(0);
+  const [date, setDate] = useState(todayISO());
+  const [supplier, setSupplier] = useState("");
+  const [note, setNote] = useState("");
+  const prod = products.find((p) => p.id === productId);
+
+  return (
+    <Modal title="Nouvel achat" onClose={onClose}>
+      <Field label="Produit / ingrédient">
+        <select style={S.input} value={productId} onChange={(e) => setProductId(e.target.value)}>
+          {products.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+        </select>
+      </Field>
+      <Field label="Date">
+        <input style={S.input} type="date" value={date} onChange={(e) => setDate(e.target.value)} />
+      </Field>
+      <Field label={`Quantité${prod ? ` (${prod.unit})` : ""}`}>
+        <input style={S.input} type="number" min="0" step="any" value={quantity} onChange={(e) => setQuantity(e.target.value)} />
+      </Field>
+      <Field label="Prix unitaire payé (FCFA)">
+        <input style={S.input} type="number" min="0" step="any" value={unitPrice} onChange={(e) => setUnitPrice(e.target.value)} />
+      </Field>
+      <Field label="Fournisseur (facultatif)">
+        <input style={S.input} value={supplier} onChange={(e) => setSupplier(e.target.value)} />
+      </Field>
+      <Field label="Remarque (facultative)">
+        <input style={S.input} value={note} onChange={(e) => setNote(e.target.value)} />
+      </Field>
+      <button
+        style={S.saveBtn}
+        onClick={() => {
+          if (!productId || !quantity || unitPrice === "") return;
+          onSave({ productId, productName: prod?.name || "", category: prod?.name || "Autre", quantity: Number(quantity), unitPrice: Number(unitPrice), date, supplier, note });
+          onClose();
+        }}
+      >
+        Enregistrer l'achat
+      </button>
+    </Modal>
+  );
+}
+
+function StockTab({ products, upsertProduct, removeProduct }) {
+  const [editing, setEditing] = useState(null);
+  const [creating, setCreating] = useState(false);
+  const [q, setQ] = useState("");
+  const filtered = products.filter((p) => p.name.toLowerCase().includes(q.toLowerCase()));
+
+  return (
+    <div style={S.section}>
+      <SearchBar value={q} onChange={setQ} placeholder="Rechercher un produit…" />
+      <button style={S.addBtn} onClick={() => setCreating(true)}>
+        <Ico size={16}>＋</Ico> Nouveau produit
+      </button>
+
+      {filtered.map((p) => (
+        <div key={p.id} style={S.listItem}>
+          <div style={S.listItemTop}>
+            <span style={S.listItemTitle}>{p.name}</span>
+            <span style={{ ...S.listItemAmount, color: p.stock <= p.alertThreshold ? COLORS.red : COLORS.ink }}>
+              {p.stock} {p.unit}
+            </span>
+          </div>
+          <div style={S.listItemMeta}>
+            {p.type} · Coût unitaire {fmt(p.unitCost)}
+            {p.type === "Produit fini" ? ` · Vente ${fmt(p.sellPrice)}` : ""}
+          </div>
+          <div style={S.rowGap}>
+            <button style={S.smallBtn} onClick={() => setEditing(p)}>
+              <Ico size={13}>✏️</Ico> Modifier
+            </button>
+            <button style={S.smallBtnDanger} onClick={() => removeProduct(p.id)}>
+              <Ico size={13}>🗑️</Ico>
+            </button>
+          </div>
+        </div>
+      ))}
+
+      {(editing || creating) && (
+        <ProductForm
+          product={editing}
+          onClose={() => { setEditing(null); setCreating(false); }}
+          onSave={(p) => { upsertProduct(p); setEditing(null); setCreating(false); }}
+        />
+      )}
+    </div>
+  );
+}
+
+function ProductForm({ product, onClose, onSave }) {
+  const [name, setName] = useState(product?.name || "");
+  const [type, setType] = useState(product?.type || "Produit fini");
+  const [unit, setUnit] = useState(product?.unit || "unité");
+  const [stock, setStock] = useState(product?.stock ?? 0);
+  const [alertThreshold, setAlertThreshold] = useState(product?.alertThreshold ?? 2);
+  const [unitCost, setUnitCost] = useState(product?.unitCost ?? 0);
+  const [sellPrice, setSellPrice] = useState(product?.sellPrice ?? 0);
+
+  return (
+    <Modal title={product ? "Modifier le produit" : "Nouveau produit"} onClose={onClose}>
+      <Field label="Nom">
+        <input style={S.input} value={name} onChange={(e) => setName(e.target.value)} placeholder="Ex : Crêpe Nutella" />
+      </Field>
+      <Field label="Type">
+        <select style={S.input} value={type} onChange={(e) => setType(e.target.value)}>
+          <option>Produit fini</option>
+          <option>Ingrédient</option>
+        </select>
+      </Field>
+      <Field label="Unité">
+        <select style={S.input} value={unit} onChange={(e) => setUnit(e.target.value)}>
+          {UNITS.map((u) => <option key={u}>{u}</option>)}
+        </select>
+      </Field>
+      <Field label="Stock actuel">
+        <input style={S.input} type="number" step="any" value={stock} onChange={(e) => setStock(e.target.value)} />
+      </Field>
+      <Field label="Seuil d'alerte">
+        <input style={S.input} type="number" step="any" value={alertThreshold} onChange={(e) => setAlertThreshold(e.target.value)} />
+      </Field>
+      <Field label="Coût de revient unitaire (FCFA)">
+        <input style={S.input} type="number" step="any" value={unitCost} onChange={(e) => setUnitCost(e.target.value)} />
+      </Field>
+      {type === "Produit fini" && (
+        <Field label="Prix de vente unitaire (FCFA)">
+          <input style={S.input} type="number" step="any" value={sellPrice} onChange={(e) => setSellPrice(e.target.value)} />
+        </Field>
+      )}
+      <button
+        style={S.saveBtn}
+        onClick={() => {
+          if (!name) return;
+          onSave({ id: product?.id || uid(), name, type, unit, stock: Number(stock), alertThreshold: Number(alertThreshold), unitCost: Number(unitCost), sellPrice: Number(sellPrice) });
+        }}
+      >
+        Enregistrer
+      </button>
+    </Modal>
+  );
+}
+
+function toCSV(rows, headers) {
+  const esc = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
+  const lines = [headers.map(esc).join(",")];
+  rows.forEach((r) => lines.push(headers.map((h) => esc(r[h])).join(",")));
+  return lines.join("\n");
+}
+function download(filename, content) {
+  const blob = new Blob(["\uFEFF" + content], { type: "text/csv;charset=utf-8;" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+}
+
+function ReportsTab({ sales, purchases, products, saleProfit }) {
+  const exportSales = () => {
+    const rows = sales.map((s) => ({
+      date: s.date, produit: s.productName, quantite: s.quantity, prix_unitaire: s.unitPrice,
+      total: s.unitPrice * s.quantity, benefice: Math.round(saleProfit(s) * 100) / 100, paiement: s.paymentMethod, client: s.client || "",
+    }));
+    download(`ventes_douceurs_cacao_${todayISO()}.csv`, toCSV(rows, ["date", "produit", "quantite", "prix_unitaire", "total", "benefice", "paiement", "client"]));
+  };
+  const exportPurchases = () => {
+    const rows = purchases.map((p) => ({
+      date: p.date, produit: p.productName, categorie: p.category, quantite: p.quantity,
+      prix_unitaire: p.unitPrice, total: p.unitPrice * p.quantity, fournisseur: p.supplier || "", remarque: p.note || "",
+    }));
+    download(`achats_douceurs_cacao_${todayISO()}.csv`, toCSV(rows, ["date", "produit", "categorie", "quantite", "prix_unitaire", "total", "fournisseur", "remarque"]));
+  };
+  const exportStock = () => {
+    const rows = products.map((p) => ({
+      produit: p.name, type: p.type, stock: p.stock, unite: p.unit, seuil_alerte: p.alertThreshold, cout_unitaire: p.unitCost, prix_vente: p.sellPrice,
+    }));
+    download(`stock_douceurs_cacao_${todayISO()}.csv`, toCSV(rows, ["produit", "type", "stock", "unite", "seuil_alerte", "cout_unitaire", "prix_vente"]));
+  };
+
+  const totalCA = sales.reduce((a, s) => a + s.unitPrice * s.quantity, 0);
+  const totalAchats = purchases.reduce((a, p) => a + p.unitPrice * p.quantity, 0);
+  const totalProfit = sales.reduce((a, s) => a + saleProfit(s), 0);
+
+  return (
+    <div style={S.section}>
+      <div style={S.card}>
+        <div style={S.cardTitle}>Résumé global</div>
+        <div style={S.rowBetween}>
+          <MiniStat label="Chiffre d'affaires total" value={fmt(totalCA)} />
+          <MiniStat label="Achats totaux" value={fmt(totalAchats)} />
+        </div>
+        <div style={{ height: 10 }} />
+        <MiniStat label="Bénéfice net total" value={fmt(totalProfit)} />
+      </div>
+
+      <div style={S.card}>
+        <div style={S.cardTitle}>Exporter les données (CSV, compatible Excel)</div>
+        <ExportRow label="Ventes" onClick={exportSales} />
+        <ExportRow label="Achats" onClick={exportPurchases} />
+        <ExportRow label="Stock" onClick={exportStock} />
+      </div>
+    </div>
+  );
+}
+function ExportRow({ label, onClick }) {
+  return (
+    <button style={S.exportRow} onClick={onClick}>
+      <span><Ico size={16}>⬇️</Ico> {label}</span>
+      <Ico size={16}>›</Ico>
+    </button>
+  );
+}
+
+function SearchBar({ value, onChange, placeholder }) {
+  return (
+    <div style={S.searchWrap}>
+      <Ico size={16}>🔍</Ico>
+      <input style={S.searchInput} value={value} onChange={(e) => onChange(e.target.value)} placeholder={placeholder} />
+    </div>
+  );
+}
+function Field({ label, children }) {
+  return (
+    <div style={{ marginBottom: 14 }}>
+      <div style={S.fieldLabel}>{label}</div>
+      {children}
+    </div>
+  );
+}
+function Modal({ title, onClose, children }) {
+  return (
+    <div style={S.overlay} onClick={onClose}>
+      <div style={S.modal} onClick={(e) => e.stopPropagation()}>
+        <div style={S.modalHeader}>
+          <div style={S.modalTitle}>{title}</div>
+          <button style={S.iconBtn} onClick={onClose}><Ico size={18}>✕</Ico></button>
+        </div>
+        <div style={S.modalBody}>{children}</div>
+      </div>
+    </div>
+  );
+}
+function NavBar({ tab, setTab, lowStockCount }) {
+  const items = [
+    { key: "dashboard", label: "Accueil", icon: IconDashboard },
+    { key: "ventes", label: "Ventes", icon: IconVentes },
+    { key: "achats", label: "Achats", icon: IconAchats },
+    { key: "stock", label: "Stock", icon: IconStock, badge: lowStockCount },
+    { key: "rapports", label: "Rapports", icon: IconRapports },
+  ];
+  return (
+    <nav style={S.nav}>
+      {items.map(({ key, label, icon: Icon, badge }) => {
+        const active = tab === key;
+        return (
+          <button key={key} style={S.navBtn} onClick={() => setTab(key)}>
+            <div style={{ position: "relative" }}>
+              <Icon size={20} />
+              {!!badge && <div style={S.navBadge}>{badge}</div>}
+            </div>
+            <span style={{ ...S.navLabel, color: active ? COLORS.goldLight : "#8A7B68" }}>{label}</span>
+            {active && <div style={S.navDot} />}
+          </button>
+        );
+      })}
+    </nav>
+  );
+}
+
+const S = {
+  app: { fontFamily: "'Manrope', sans-serif", background: COLORS.cream, minHeight: "100vh", maxWidth: 460, margin: "0 auto", display: "flex", flexDirection: "column", color: COLORS.ink },
+  header: { background: `linear-gradient(160deg, ${COLORS.cacao}, ${COLORS.cacaoDeep})`, padding: "22px 20px 20px", display: "flex", alignItems: "center", gap: 12, borderBottom: `2px solid ${COLORS.gold}` },
+  headerBadge: { width: 38, height: 38, borderRadius: "50%", border: `1.5px solid ${COLORS.gold}`, display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 },
+  headerTitle: { fontFamily: "'Playfair Display', serif", fontWeight: 700, fontStyle: "italic", fontSize: 21, color: COLORS.creamDeep, letterSpacing: 0.3 },
+  headerSub: { fontSize: 11.5, color: COLORS.goldLight, letterSpacing: 1.2, textTransform: "uppercase", marginTop: 2 },
+  main: { flex: 1, overflowY: "auto", paddingBottom: 96 },
+  section: { padding: "16px 16px 8px" },
+  kpiGrid: { display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10, marginBottom: 12 },
+  kpiCard: { background: COLORS.white, border: `1px solid ${COLORS.line}`, borderRadius: 14, padding: "12px 14px" },
+  kpiIcon: { color: COLORS.gold, marginBottom: 6 },
+  kpiLabel: { fontSize: 11.5, color: "#8A7B68", textTransform: "uppercase", letterSpacing: 0.6, marginBottom: 4 },
+  kpiValue: { fontSize: 16, fontWeight: 800, color: COLORS.ink },
+  bigCard: { background: `linear-gradient(155deg, ${COLORS.cacao}, ${COLORS.cacaoDeep})`, borderRadius: 18, padding: "18px 18px 16px", marginBottom: 12, border: `1px solid ${COLORS.goldDim}` },
+  bigCardRow: { display: "flex", justifyContent: "space-between", alignItems: "flex-start" },
+  bigCardLabel: { fontSize: 12, color: COLORS.goldLight, textTransform: "uppercase", letterSpacing: 0.8 },
+  bigCardValue: { fontFamily: "'Playfair Display', serif", fontSize: 27, fontWeight: 700, marginTop: 4 },
+  dividerGold: { height: 1, background: "rgba(184,147,63,0.4)", margin: "14px 0" },
+  rowBetween: { display: "flex", justifyContent: "space-between", gap: 12 },
+  rowStart: { display: "flex", alignItems: "center", gap: 8, marginBottom: 8 },
+  rowGap: { display: "flex", gap: 8, marginTop: 8 },
+  miniLabel: { fontSize: 11, color: "rgba(250,246,236,0.6)", textTransform: "uppercase", letterSpacing: 0.5 },
+  miniValue: { fontSize: 15, fontWeight: 700, color: COLORS.creamDeep, marginTop: 3 },
+  card: { background: COLORS.white, border: `1px solid ${COLORS.line}`, borderRadius: 16, padding: 16, marginBottom: 12 },
+  cardTitle: { fontFamily: "'Playfair Display', serif", fontSize: 15.5, fontWeight: 700, color: COLORS.cacao, marginBottom: 10 },
+  barChart: { display: "flex", alignItems: "flex-end", justifyContent: "space-between", height: 100, paddingTop: 8 },
+  barCol: { display: "flex", flexDirection: "column", alignItems: "center", gap: 6, flex: 1 },
+  bar: { width: 14, background: `linear-gradient(180deg, ${COLORS.goldLight}, ${COLORS.gold})`, borderRadius: 4 },
+  barLabel: { fontSize: 10.5, color: "#8A7B68", textTransform: "capitalize" },
+  alertCard: { background: "#FBEFEA", border: `1px solid #E7C3B8`, borderRadius: 16, padding: 16, marginBottom: 12 },
+  alertLine: { display: "flex", justifyContent: "space-between", padding: "6px 0", fontSize: 13.5, borderTop: `1px solid #F0DAD1` },
+  rankLine: { display: "flex", alignItems: "center", gap: 10, padding: "7px 0", fontSize: 13.5, borderTop: `1px solid ${COLORS.line}` },
+  rankNum: { width: 20, height: 20, borderRadius: "50%", background: COLORS.creamDeep, color: COLORS.goldDim, fontSize: 11, fontWeight: 800, display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 },
+  catLabel: { fontSize: 13, color: COLORS.ink },
+  catValue: { fontSize: 13, fontWeight: 700, color: COLORS.goldDim },
+  progressTrack: { height: 6, background: COLORS.creamDeep, borderRadius: 4, marginTop: 5, overflow: "hidden" },
+  progressFill: { height: "100%", background: `linear-gradient(90deg, ${COLORS.gold}, ${COLORS.goldLight})`, borderRadius: 4 },
+  empty: { fontSize: 13, color: "#A0917C", padding: "10px 0", textAlign: "center" },
+  searchWrap: { display: "flex", alignItems: "center", gap: 8, background: COLORS.white, border: `1px solid ${COLORS.line}`, borderRadius: 12, padding: "10px 12px", marginBottom: 10 },
+  searchInput: { border: "none", outline: "none", flex: 1, fontSize: 14, fontFamily: "'Manrope', sans-serif", background: "transparent", color: COLORS.ink },
+  addBtn: { display: "flex", alignItems: "center", justifyContent: "center", gap: 6, width: "100%", background: COLORS.cacao, color: COLORS.goldLight, border: `1px solid ${COLORS.gold}`, borderRadius: 12, padding: "11px 0", fontWeight: 700, fontSize: 13.5, marginBottom: 14, cursor: "pointer" },
+  listItem: { background: COLORS.white, border: `1px solid ${COLORS.line}`, borderRadius: 14, padding: "12px 14px", marginBottom: 10, position: "relative" },
+  listItemTop: { display: "flex", justifyContent: "space-between", alignItems: "baseline", marginBottom: 4 },
+  listItemTitle: { fontWeight: 700, fontSize: 14.5, color: COLORS.ink },
+  listItemAmount: { fontWeight: 800, fontSize: 14.5, color: COLORS.goldDim },
+  listItemMeta: { fontSize: 12.5, color: "#8A7B68", marginTop: 2 },
+  deleteBtn: { position: "absolute", top: 10, right: 10, background: "transparent", border: "none", color: "#C79A8F", cursor: "pointer", padding: 4 },
+  smallBtn: { display: "flex", alignItems: "center", gap: 5, background: COLORS.creamDeep, border: "none", borderRadius: 8, padding: "6px 10px", fontSize: 12, color: COLORS.cacao, fontWeight: 600, cursor: "pointer" },
+  smallBtnDanger: { display: "flex", alignItems: "center", gap: 5, background: "#FBEFEA", border: "none", borderRadius: 8, padding: "6px 10px", fontSize: 12, color: COLORS.red, cursor: "pointer" },
+  exportRow: { display: "flex", justifyContent: "space-between", alignItems: "center", width: "100%", background: COLORS.creamDeep, border: "none", borderRadius: 10, padding: "12px 14px", marginBottom: 8, fontSize: 13.5, fontWeight: 600, color: COLORS.cacao, cursor: "pointer" },
+  overlay: { position: "fixed", inset: 0, background: "rgba(20,14,10,0.55)", display: "flex", alignItems: "flex-end", justifyContent: "center", zIndex: 50 },
+  modal: { background: COLORS.cream, width: "100%", maxWidth: 460, borderRadius: "20px 20px 0 0", maxHeight: "88vh", overflowY: "auto", padding: 20, boxShadow: "0 -8px 30px rgba(0,0,0,0.3)" },
+  modalHeader: { display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 16 },
+  modalTitle: { fontFamily: "'Playfair Display', serif", fontSize: 19, fontWeight: 700, color: COLORS.cacao },
+  modalBody: {},
+  iconBtn: { background: COLORS.white, border: `1px solid ${COLORS.line}`, borderRadius: 8, padding: 6, cursor: "pointer", color: COLORS.ink },
+  fieldLabel: { fontSize: 12, color: "#8A7B68", marginBottom: 6, fontWeight: 600 },
+  input: { width: "100%", boxSizing: "border-box", border: `1px solid ${COLORS.line}`, borderRadius: 10, padding: "10px 12px", fontSize: 14, fontFamily: "'Manrope', sans-serif", background: COLORS.white, color: COLORS.ink },
+  saveBtn: { width: "100%", background: `linear-gradient(90deg, ${COLORS.gold}, ${COLORS.goldLight})`, border: "none", borderRadius: 12, padding: "13px 0", fontWeight: 800, fontSize: 14, color: COLORS.cacaoDeep, cursor: "pointer", marginTop: 4 },
+  nav: { position: "sticky", bottom: 0, background: COLORS.cacaoDeep, borderTop: `1.5px solid ${COLORS.gold}`, display: "flex", justifyContent: "space-around", padding: "10px 6px 14px", maxWidth: 460, margin: "0 auto", width: "100%" },
+  navBtn: { background: "transparent", border: "none", display: "flex", flexDirection: "column", alignItems: "center", gap: 4, cursor: "pointer", position: "relative", padding: "2px 4px" },
+  navLabel: { fontSize: 10.5, fontWeight: 700 },
+  navDot: { position: "absolute", bottom: -8, width: 4, height: 4, borderRadius: "50%", background: COLORS.goldLight },
+  navBadge: { position: "absolute", top: -6, right: -8, background: COLORS.red, color: "#fff", borderRadius: "50%", minWidth: 15, height: 15, fontSize: 9.5, fontWeight: 800, display: "flex", alignItems: "center", justifyContent: "center" },
+  toast: { position: "fixed", bottom: 90, left: "50%", transform: "translateX(-50%)", background: COLORS.cacao, color: COLORS.goldLight, padding: "10px 18px", borderRadius: 20, fontSize: 13, fontWeight: 600, border: `1px solid ${COLORS.gold}`, zIndex: 60, maxWidth: "80%", textAlign: "center" },
+};
+
+ReactDOM.createRoot(document.getElementById("root")).render(<DouceursCacaoApp />);
+</script>
+</body>
+</html>
